@@ -68,10 +68,11 @@ async def test_authorized_message_end_to_end():
             phone_number_id=None,
         )
 
-    send_reply.assert_awaited_once_with(
-        "50688888888",
-        "Hello from n8n",
-    )
+        send_reply.assert_awaited_once_with(
+            "50688888888",
+            "Hello from n8n",
+            None,
+        )
 
     handler.handle_text.assert_not_awaited()
 

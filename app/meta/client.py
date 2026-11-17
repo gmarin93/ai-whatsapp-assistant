@@ -82,10 +82,37 @@ def build_list_payload(
 class WhatsAppClient:
     """Send messages via Meta WhatsApp Cloud API."""
 
-    def __init__(self) -> None:
+    
+    def __init__(
+        self,
+        phone_number_id: str | None = None,
+        access_token: str | None = None,
+    ) -> None:
+        """Initialize the WhatsApp client with optional channel credentials."""
         settings = get_settings()
-        self.phone_number_id = settings.whatsapp_phone_number_id
-        self.token = settings.whatsapp_access_token
+
+        if (phone_number_id is None) != (access_token is None):
+            raise ValueError(
+                "Phone number ID and access token must be provided together"
+            )
+
+        self.phone_number_id = (
+            phone_number_id
+            if phone_number_id is not None
+            else settings.whatsapp_phone_number_id
+        )
+
+        self.token = (
+            access_token
+            if access_token is not None
+            else settings.whatsapp_access_token
+        )
+
+        if not self.phone_number_id or not self.token:
+            raise ValueError(
+                "WhatsApp phone number ID and access token are required"
+            )
+    
 
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.token}"}

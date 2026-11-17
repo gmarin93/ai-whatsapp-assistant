@@ -24,7 +24,8 @@ class Settings(BaseSettings):
     whatsapp_phone_number_id: str = ""
     whatsapp_verify_token: str = ""
     whatsapp_app_secret: str = ""
-
+    whatsapp_tenant_enforcement_enabled: bool = False
+    whatsapp_tenant_source: str = "env"
     openai_api_key: str = ""
     openai_model: str = "gpt-4o-mini"
     # Speech-to-text model for transcribing WhatsApp voice notes.

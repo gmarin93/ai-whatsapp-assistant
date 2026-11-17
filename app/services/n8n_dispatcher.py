@@ -149,7 +149,12 @@ class N8NDispatcher:
             return True
 
         try:
-            meta_response = await self.send_reply(wa_id, reply)
+            
+            meta_response = await self.send_reply(
+                wa_id,
+                reply,
+                phone_number_id,
+            )
 
             # Verify that Meta accepted the outgoing message.
             if not isinstance(meta_response, dict):

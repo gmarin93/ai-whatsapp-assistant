@@ -5,7 +5,7 @@ import pytest
 
 from app.config import Settings
 from app.services.n8n_dispatcher import N8NDispatcher
-
+from app.services.tenant_resolver import Tenant, TenantResolver
 
 def make_settings(**overrides):
     """Create isolated settings for dispatcher tests."""
@@ -107,6 +107,7 @@ async def test_authorized_user():
     send_reply.assert_awaited_once_with(
         "50688888888",
         "Hello from n8n",
+        None,
     )
 
     dedup.complete.assert_awaited_once_with(
@@ -380,7 +381,16 @@ async def test_dispatch_passes_phone_number_id():
 
     # Configure the registered WhatsApp channel for this test.
     dispatcher.settings.whatsapp_phone_number_id = phone_number_id
-
+    
+    dispatcher.tenant_resolver = TenantResolver(
+    dispatcher.settings,
+    tenants=[
+        Tenant(
+            tenant_id="test_company",
+            phone_number_id=phone_number_id,
+        ),
+    ],
+)
     result = await dispatcher.dispatch(
         message_id="msg-tenant-001",
         wa_id="50688888888",

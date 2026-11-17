@@ -1,12 +1,13 @@
 
 import json
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch   
 
 import pytest
 from arq.jobs import JobStatus
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import HTTPException, Request
 from httpx import ASGITransport, AsyncClient
-
+from app.main import app
+from app.services.tenant_resolver import Tenant
 from app.webhooks import whatsapp
 
 
@@ -64,11 +65,9 @@ def build_request(payload: dict) -> Request:
     )
 
 
-async def post_webhook(payload: dict):
-    """Execute the actual FastAPI webhook route."""
-    app = FastAPI()
-    app.include_router(whatsapp.router)
 
+async def post_webhook(payload: dict):
+    """Execute the webhook using the application's FastAPI instance."""
     transport = ASGITransport(app=app)
 
     async with AsyncClient(
@@ -83,21 +82,33 @@ async def post_webhook(payload: dict):
 
 
 @pytest.fixture
+
 def arq_pool():
-    """Provide an isolated mocked ARQ pool for each test."""
+    """Provide isolated ARQ and tenant settings for each test."""
     pool = AsyncMock()
 
     original_pool = whatsapp._arq_pool
     original_handler = whatsapp._fallback_handler
 
+    settings = whatsapp.get_settings().model_copy(
+        update={
+            "whatsapp_tenant_enforcement_enabled": False,
+        }
+    )
+
     whatsapp.set_arq_pool(pool)
     whatsapp.set_fallback_handler(None)
 
-    try:
-        yield pool
-    finally:
-        whatsapp.set_arq_pool(original_pool)
-        whatsapp.set_fallback_handler(original_handler)
+    with patch.object(
+        whatsapp,
+        "get_settings",
+        return_value=settings,
+    ):
+        try:
+            yield pool
+        finally:
+            whatsapp.set_arq_pool(original_pool)
+            whatsapp.set_fallback_handler(original_handler)
 
 
 @pytest.mark.asyncio
@@ -546,3 +557,274 @@ async def test_duplicate_claim_with_unknown_job_status_returns_503(
 
     arq_pool.enqueue_job.assert_not_awaited()
     arq_pool.eval.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_known_channel_is_accepted(arq_pool):
+    """Accept messages from the configured WhatsApp channel."""
+    settings = whatsapp.get_settings().model_copy(
+        update={
+            "whatsapp_tenant_enforcement_enabled": True,
+            "whatsapp_phone_number_id": "123456789",
+        }
+    )
+
+    arq_pool.set.return_value = True
+    arq_pool.enqueue_job.return_value = object()
+
+    payload = build_payload("wamid.known-channel")
+    payload["entry"][0]["changes"][0]["value"]["metadata"] = {
+        "phone_number_id": "123456789"
+    }
+
+    with (
+        patch.object(whatsapp, "get_settings", return_value=settings),
+        patch.object(whatsapp, "_validate_signature", return_value=True),
+    ):
+        response = await post_webhook(payload)
+
+    assert response.status_code == 200
+    arq_pool.enqueue_job.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_unknown_channel_is_blocked(arq_pool):
+    """Reject messages from unknown WhatsApp channels."""
+    settings = whatsapp.get_settings().model_copy(
+        update={
+            "whatsapp_tenant_enforcement_enabled": True,
+            "whatsapp_phone_number_id": "123456789",
+        }
+    )
+
+    payload = build_payload("wamid.unknown-channel")
+    payload["entry"][0]["changes"][0]["value"]["metadata"] = {
+        "phone_number_id": "999999999"
+    }
+
+    with (
+        patch.object(whatsapp, "get_settings", return_value=settings),
+        patch.object(whatsapp, "_validate_signature", return_value=True),
+    ):
+        response = await post_webhook(payload)
+
+    assert response.status_code == 200
+    arq_pool.enqueue_job.assert_not_awaited()
+    arq_pool.set.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_missing_channel_is_blocked(arq_pool):
+    """Reject messages without channel metadata when enforcement is enabled."""
+    settings = whatsapp.get_settings().model_copy(
+        update={
+            "whatsapp_tenant_enforcement_enabled": True,
+            "whatsapp_phone_number_id": "123456789",
+        }
+    )
+
+    payload = build_payload("wamid.missing-channel")
+
+    with (
+        patch.object(whatsapp, "get_settings", return_value=settings),
+        patch.object(whatsapp, "_validate_signature", return_value=True),
+    ):
+        response = await post_webhook(payload)
+
+    assert response.status_code == 200
+    arq_pool.enqueue_job.assert_not_awaited()
+    arq_pool.set.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_postgres_webhook_accepts_authorized_channel(arq_pool):
+    """Queue messages from an authorized PostgreSQL channel."""
+    settings = whatsapp.get_settings().model_copy(
+        update={
+            "whatsapp_tenant_enforcement_enabled": True,
+            "whatsapp_tenant_source": "postgres",
+            "whatsapp_phone_number_id": "123456789",
+        }
+    )
+
+    pool = MagicMock()
+    arq_pool.set.return_value = True
+    arq_pool.enqueue_job.return_value = object()
+
+    payload = build_payload("wamid.postgres-authorized")
+    payload["entry"][0]["changes"][0]["value"]["metadata"] = {
+        "phone_number_id": "123456789",
+    }
+
+    with (
+        patch.object(whatsapp, "get_settings", return_value=settings),
+        patch.object(whatsapp, "_validate_signature", return_value=True),
+        patch.object(app.state, "database_pool", pool, create=True),
+        patch("app.webhooks.whatsapp.TenantRegistry") as registry_class,
+    ):
+        registry = registry_class.return_value
+        registry.get_by_phone_number_id = AsyncMock(
+            return_value=Tenant(
+                tenant_id="company-a-uuid",
+                phone_number_id="123456789",
+            )
+        )
+
+        response = await post_webhook(payload)
+
+        registry_class.assert_called_once_with(pool)
+        registry.get_by_phone_number_id.assert_awaited_once_with(
+            "123456789"
+        )
+
+    assert response.status_code == 200
+    arq_pool.enqueue_job.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_postgres_webhook_blocks_unknown_channel(arq_pool):
+    """Do not queue messages from unknown PostgreSQL channels."""
+    settings = whatsapp.get_settings().model_copy(
+        update={
+            "whatsapp_tenant_enforcement_enabled": True,
+            "whatsapp_tenant_source": "postgres",
+            "whatsapp_phone_number_id": "123456789",
+        }
+    )
+
+    pool = MagicMock()
+
+    payload = build_payload("wamid.postgres-unknown")
+    payload["entry"][0]["changes"][0]["value"]["metadata"] = {
+        "phone_number_id": "999999999",
+    }
+
+    with (
+        patch.object(whatsapp, "get_settings", return_value=settings),
+        patch.object(whatsapp, "_validate_signature", return_value=True),
+        patch.object(app.state, "database_pool", pool, create=True),
+        patch("app.webhooks.whatsapp.TenantRegistry") as registry_class,
+    ):
+        registry = registry_class.return_value
+        registry.get_by_phone_number_id = AsyncMock(
+            return_value=None
+        )
+
+        response = await post_webhook(payload)
+
+        registry.get_by_phone_number_id.assert_awaited_once_with(
+            "999999999"
+        )
+
+    assert response.status_code == 200
+    arq_pool.enqueue_job.assert_not_awaited()
+    arq_pool.set.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_postgres_webhook_fails_when_database_unavailable(arq_pool):
+    """Return 503 when the PostgreSQL pool is unavailable."""
+    settings = whatsapp.get_settings().model_copy(
+        update={
+            "whatsapp_tenant_enforcement_enabled": True,
+            "whatsapp_tenant_source": "postgres",
+            "whatsapp_phone_number_id": "123456789",
+        }
+    )
+
+    payload = build_payload("wamid.postgres-unavailable")
+    payload["entry"][0]["changes"][0]["value"]["metadata"] = {
+        "phone_number_id": "123456789",
+    }
+
+    with (
+        patch.object(whatsapp, "get_settings", return_value=settings),
+        patch.object(whatsapp, "_validate_signature", return_value=True),
+        patch.object(app.state, "database_pool", None, create=True),
+    ):
+        response = await post_webhook(payload)
+
+    assert response.status_code == 503
+    arq_pool.enqueue_job.assert_not_awaited()
+    arq_pool.set.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_postgres_webhook_blocks_channel_without_outbound_credentials(arq_pool):
+    """Do not queue a registered channel without authorized outbound credentials."""
+    settings = whatsapp.get_settings().model_copy(
+        update={
+            "whatsapp_tenant_enforcement_enabled": True,
+            "whatsapp_tenant_source": "postgres",
+            "whatsapp_phone_number_id": "123456789",
+        }
+    )
+
+    pool = MagicMock()
+
+    payload = build_payload("wamid.postgres-no-credentials")
+    payload["entry"][0]["changes"][0]["value"]["metadata"] = {
+        "phone_number_id": "222222222",
+    }
+
+    with (
+        patch.object(whatsapp, "get_settings", return_value=settings),
+        patch.object(whatsapp, "_validate_signature", return_value=True),
+        patch.object(app.state, "database_pool", pool, create=True),
+        patch("app.webhooks.whatsapp.TenantRegistry") as registry_class,
+    ):
+        registry = registry_class.return_value
+        registry.get_by_phone_number_id = AsyncMock(
+            return_value=Tenant(
+                tenant_id="company-b-uuid",
+                phone_number_id="222222222",
+            )
+        )
+
+        response = await post_webhook(payload)
+
+        registry.get_by_phone_number_id.assert_awaited_once_with(
+            "222222222"
+        )
+
+    assert response.status_code == 200
+    arq_pool.enqueue_job.assert_not_awaited()
+    arq_pool.set.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_postgres_webhook_database_query_failure(arq_pool):
+    """Fail closed when the PostgreSQL tenant lookup raises an error."""
+    settings = whatsapp.get_settings().model_copy(
+        update={
+            "whatsapp_tenant_enforcement_enabled": True,
+            "whatsapp_tenant_source": "postgres",
+            "whatsapp_phone_number_id": "123456789",
+        }
+    )
+
+    pool = MagicMock()
+
+    payload = build_payload("wamid.postgres-query-failure")
+    payload["entry"][0]["changes"][0]["value"]["metadata"] = {
+        "phone_number_id": "123456789",
+    }
+
+    with (
+        patch.object(whatsapp, "get_settings", return_value=settings),
+        patch.object(whatsapp, "_validate_signature", return_value=True),
+        patch.object(app.state, "database_pool", pool, create=True),
+        patch("app.webhooks.whatsapp.TenantRegistry") as registry_class,
+    ):
+        registry = registry_class.return_value
+        registry.get_by_phone_number_id = AsyncMock(
+            side_effect=ConnectionError("PostgreSQL unavailable")
+        )
+
+        response = await post_webhook(payload)
+
+        assert response.status_code == 503
+        assert response.json()["detail"] == "Tenant validation unavailable"
+
+    arq_pool.enqueue_job.assert_not_awaited()
+    arq_pool.set.assert_not_awaited()

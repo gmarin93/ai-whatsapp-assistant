@@ -3,9 +3,10 @@ import hashlib
 import hmac
 import json
 import logging
+from app.services.tenant_resolver import TenantResolver
 from typing import Any
 from uuid import uuid4
-
+from app.services.tenant_registry import TenantRegistry
 from arq.jobs import Job, JobStatus
 from fastapi import APIRouter, HTTPException, Request, Response
 
@@ -284,7 +285,8 @@ async def receive_webhook(
 
     payload = json.loads(body)
     messages = _extract_messages(payload)
-
+    settings = get_settings()
+    tenant_resolver = TenantResolver(settings)
     entry_id = payload.get("entry", [{}])[0].get("id", "?")
 
     logger.info(
@@ -297,6 +299,79 @@ async def receive_webhook(
         msg_id = msg["id"]
         wa_id = msg["wa_id"]
         audio_id = msg.get("audio_id")
+
+      
+        if settings.whatsapp_tenant_enforcement_enabled:
+            phone_number_id = msg.get("phone_number_id")
+            tenant_source = settings.whatsapp_tenant_source
+
+            if tenant_source == "postgres":
+                database_pool = getattr(
+                    request.app.state,
+                    "database_pool",
+                    None,
+                )
+
+                if database_pool is None:
+                    logger.error(
+                        "PostgreSQL tenant validation unavailable"
+                    )
+                    raise HTTPException(
+                        status_code=503,
+                        detail="Tenant validation unavailable",
+                    )
+
+                
+                registry = TenantRegistry(database_pool)
+
+                try:
+                    tenant = await registry.get_by_phone_number_id(
+                        phone_number_id
+                    )
+                except Exception:
+                    logger.exception(
+                        "PostgreSQL tenant validation failed, message_id=%s",
+                        msg_id,
+                    )
+                    raise HTTPException(
+                        status_code=503,
+                        detail="Tenant validation unavailable",
+                    ) from None
+
+                # Outbound messaging still supports one configured channel.
+                if (
+                    tenant is not None
+                    and phone_number_id != settings.whatsapp_phone_number_id
+                ):
+                    logger.warning(
+                        "WhatsApp channel registered but outbound "
+                        "credentials are not configured: %s",
+                        phone_number_id,
+                    )
+                    tenant = None
+
+            elif tenant_source == "env":
+                tenant = tenant_resolver.resolve(phone_number_id)
+
+            else:
+                logger.error(
+                    "Unsupported WhatsApp tenant source: %s",
+                    tenant_source,
+                )
+                raise HTTPException(
+                    status_code=503,
+                    detail="Invalid tenant configuration",
+                )
+
+            if tenant is None:
+                logger.warning(
+                    "WhatsApp message rejected: unknown or missing channel, "
+                    "message_id=%s, phone_number_id=%s",
+                    msg_id,
+                    phone_number_id,
+                )
+                continue
+
 
         if _arq_pool is not None:
             settings = get_settings()

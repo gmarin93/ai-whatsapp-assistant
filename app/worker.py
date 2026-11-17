@@ -271,6 +271,7 @@ async def daily_briefing(ctx: dict) -> None:
 # ── Startup / shutdown hooks ──────────────────────────────────────────────────
 
 
+
 async def startup(ctx: dict) -> None:
     """Initialize the original agent and optional n8n integration."""
     from app.mcp.loader import init_mcp_pool
@@ -289,7 +290,7 @@ async def startup(ctx: dict) -> None:
     handler = MessageHandler(tools=all_tools)
     ctx["handler"] = handler
 
-    # Keep the original workflow unchanged when n8n is disabled.
+    # Preserve the original agent when n8n is disabled.
     ctx["n8n_dispatcher"] = None
 
     if settings.n8n_enabled:
@@ -315,10 +316,26 @@ async def startup(ctx: dict) -> None:
 
         whatsapp_client = WhatsAppClient()
 
+        async def send_n8n_reply(
+            wa_id: str,
+            text: str,
+            phone_number_id: str | None = None,
+        ) -> dict:
+            """Send an n8n reply through the authorized WhatsApp channel."""
+            if not phone_number_id:
+                raise ValueError("WhatsApp phone number ID is required")
+
+            configured_id = settings.whatsapp_phone_number_id
+
+            if phone_number_id != configured_id:
+                raise ValueError("Unknown WhatsApp phone number ID")
+
+            return await whatsapp_client.send_text(wa_id, text)
+
         ctx["n8n_dispatcher"] = N8NDispatcher(
             settings=settings,
             n8n_client=n8n_client,
-            send_reply=whatsapp_client.send_text,
+            send_reply=send_n8n_reply,
             deduplication=deduplication,
         )
 
