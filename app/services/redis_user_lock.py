@@ -9,11 +9,13 @@ logger = logging.getLogger(__name__)
 class RedisUserLock:
     """Manage ownership-protected Redis locks with TTL renewal."""
 
+   
     def __init__(
         self,
         redis,
         wa_id: str,
         ttl_seconds: int = 120,
+        phone_number_id: str | None = None,
     ) -> None:
         if ttl_seconds <= 0:
             raise ValueError("Lock TTL must be greater than zero")
@@ -22,13 +24,30 @@ class RedisUserLock:
             raise ValueError("WhatsApp user ID is required")
 
         self.redis = redis
-        self.key = f"whatsapp:lock:{wa_id}"
+
+        normalized_wa_id = wa_id.strip()
+
+        if phone_number_id is not None:
+            normalized_phone_number_id = phone_number_id.strip()
+
+            if not normalized_phone_number_id:
+                raise ValueError("WhatsApp phone number ID cannot be empty")
+
+            self.key = (
+                f"whatsapp:lock:"
+                f"{normalized_phone_number_id}:{normalized_wa_id}"
+            )
+        else:
+            # Preserve compatibility with legacy jobs.
+            self.key = f"whatsapp:lock:{normalized_wa_id}"
+
         self.ttl_ms = ttl_seconds * 1000
         self.token = uuid4().hex
 
         self._renewal_task: asyncio.Task | None = None
         self._owner_task: asyncio.Task | None = None
         self._lost = False
+
 
     async def acquire(self) -> bool:
         """Acquire a lock that belongs to this instance."""

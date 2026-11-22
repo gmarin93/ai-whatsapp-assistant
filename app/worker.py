@@ -47,11 +47,51 @@ async def process_message(
     redis: ArqRedis = ctx["redis"]
     handler = ctx["handler"]
 
+
+    # Validate the WhatsApp channel before processing the message.
+    if settings.whatsapp_tenant_enforcement_enabled:
+        if settings.whatsapp_tenant_source == "postgres":
+            registry = ctx.get("tenant_registry")
+
+            if registry is None:
+                logger.error(
+                    "PostgreSQL tenant registry unavailable: message_id=%s",
+                    message_id,
+                )
+                raise Retry(defer=5)
+
+            try:
+                tenant = await registry.get_by_phone_number_id(
+                    phone_number_id
+                )
+            except Exception as exc:
+                logger.exception(
+                    "PostgreSQL tenant lookup failed: message_id=%s",
+                    message_id,
+                )
+                raise Retry(defer=5) from exc
+
+            if (
+                tenant is None
+                or phone_number_id != settings.whatsapp_phone_number_id
+            ):
+                logger.warning(
+                    "WhatsApp message blocked by worker: "
+                    "message_id=%s, phone_number_id=%s",
+                    message_id,
+                    phone_number_id,
+                )
+                return
+
+
+    
     lock = RedisUserLock(
         redis=redis,
         wa_id=wa_id,
         ttl_seconds=settings.user_lock_ttl_seconds,
+        phone_number_id=phone_number_id,
     )
+
 
     acquired = await lock.acquire()
 
@@ -67,6 +107,7 @@ async def process_message(
                 wa_id,
                 text,
                 message_id,
+                phone_number_id,
                 _defer_by=2,
                 _queue_name=settings.arq_queue_name,
             )
@@ -279,7 +320,24 @@ async def startup(ctx: dict) -> None:
     from app.services.handler import MessageHandler
 
     settings = get_settings()
+ # Initialize PostgreSQL independently from the FastAPI process.
+    import os
 
+    from app.services.database import create_database_pool
+    from app.services.tenant_registry import TenantRegistry
+
+    ctx["database_pool"] = None
+    ctx["tenant_registry"] = None
+
+    database_url = os.getenv("DATABASE_URL", "").strip()
+
+    if database_url:
+        database_pool = await create_database_pool(database_url)
+
+        ctx["database_pool"] = database_pool
+        ctx["tenant_registry"] = TenantRegistry(database_pool)
+
+        logger.info("[worker] PostgreSQL tenant registry initialized")
     logger.info("[worker] Loading MCP tools...")
     mcp_tools = await init_mcp_pool()
     supplemental = get_supplemental_tools()
@@ -344,11 +402,22 @@ async def startup(ctx: dict) -> None:
     logger.info("[worker] Ready")
 
 
+
 async def shutdown(ctx: dict) -> None:
-    """Called once per worker process on graceful shutdown."""
+    """Close worker resources gracefully."""
     from app.mcp.loader import close_mcp_pool
-    await close_mcp_pool()
-    logger.info("[worker] MCP pool closed")
+    from app.services.database import close_database_pool
+
+    try:
+        await close_mcp_pool()
+        logger.info("[worker] MCP pool closed")
+    finally:
+        database_pool = ctx.get("database_pool")
+
+        if database_pool is not None:
+            await close_database_pool(database_pool)
+            logger.info("[worker] PostgreSQL pool closed")
+
 
 
 # ── ARQ WorkerSettings ────────────────────────────────────────────────────────

@@ -91,10 +91,10 @@ async def test_requeue_preserves_message_id():
         "50688888888",
         "Hello",
         "wamid.test-002",
+        None,
         _defer_by=2,
-        _queue_name="whatsapp:jobs",
+        _queue_name="whatsapp:jobs"
     )
-
     handler.handle_text.assert_not_awaited()
     redis.eval.assert_not_awaited()
 
@@ -122,6 +122,7 @@ async def test_legacy_requeue_keeps_compatibility():
         "process_message",
         "50688888888",
         "Hello",
+        None,
         None,
         _defer_by=2,
         _queue_name="whatsapp:jobs",
@@ -432,3 +433,37 @@ async def test_busy_user_retries_when_enqueue_raises():
 
     redis.enqueue_job.assert_awaited_once()
     handler.handle_text.assert_not_awaited()
+
+
+
+@pytest.mark.asyncio
+async def test_requeue_preserves_phone_number_id():
+    """Preserve the WhatsApp channel when requeuing a busy message."""
+    redis = AsyncMock()
+    redis.set.return_value = None
+
+    handler = AsyncMock()
+    ctx = {"redis": redis, "handler": handler}
+
+    with patch("app.worker.get_settings") as mock_settings:
+        mock_settings.return_value.user_lock_ttl_seconds = 120
+        mock_settings.return_value.arq_queue_name = "whatsapp:jobs"
+
+        await process_message(
+            ctx,
+            "50688888888",
+            "Hello",
+            "wamid.test-tenant-001",
+            "1521137141072935",
+        )
+
+    redis.enqueue_job.assert_awaited_once_with(
+        "process_message",
+        "50688888888",
+        "Hello",
+        "wamid.test-tenant-001",
+        "1521137141072935",
+        _defer_by=2,
+        _queue_name="whatsapp:jobs",
+    )
+

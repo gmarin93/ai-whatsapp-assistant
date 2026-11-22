@@ -12,13 +12,17 @@ from app.worker import process_message
 @pytest.mark.asyncio
 async def test_authorized_message_end_to_end():
     """Process one authorized message without invoking the original agent."""
+   
     settings = Settings(
         _env_file=None,
         n8n_enabled=True,
         n8n_webhook_url="http://localhost:5678/webhook/test",
         n8n_api_key="test-secret",
         n8n_allowed_wa_ids="50688888888",
-    )
+        whatsapp_tenant_enforcement_enabled=False,
+        whatsapp_tenant_source="env",
+    )   
+
 
     redis = AsyncMock()
     redis.set.return_value = True
@@ -90,8 +94,9 @@ async def test_duplicate_message_does_not_send_another_reply():
         n8n_webhook_url="http://localhost:5678/webhook/test",
         n8n_api_key="test-secret",
         n8n_allowed_wa_ids="50688888888",
-    )
-
+        whatsapp_tenant_enforcement_enabled=False,
+        whatsapp_tenant_source="env"
+    )   
     redis = AsyncMock()
     redis.set.side_effect = [
         True,   # User lock acquired

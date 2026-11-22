@@ -562,9 +562,11 @@ async def test_duplicate_claim_with_unknown_job_status_returns_503(
 @pytest.mark.asyncio
 async def test_known_channel_is_accepted(arq_pool):
     """Accept messages from the configured WhatsApp channel."""
+
     settings = whatsapp.get_settings().model_copy(
         update={
             "whatsapp_tenant_enforcement_enabled": True,
+            "whatsapp_tenant_source": "env",
             "whatsapp_phone_number_id": "123456789",
         }
     )
@@ -590,9 +592,11 @@ async def test_known_channel_is_accepted(arq_pool):
 @pytest.mark.asyncio
 async def test_unknown_channel_is_blocked(arq_pool):
     """Reject messages from unknown WhatsApp channels."""
+    
     settings = whatsapp.get_settings().model_copy(
         update={
             "whatsapp_tenant_enforcement_enabled": True,
+            "whatsapp_tenant_source": "env",
             "whatsapp_phone_number_id": "123456789",
         }
     )
@@ -616,12 +620,15 @@ async def test_unknown_channel_is_blocked(arq_pool):
 @pytest.mark.asyncio
 async def test_missing_channel_is_blocked(arq_pool):
     """Reject messages without channel metadata when enforcement is enabled."""
+    
     settings = whatsapp.get_settings().model_copy(
         update={
             "whatsapp_tenant_enforcement_enabled": True,
+            "whatsapp_tenant_source": "env",
             "whatsapp_phone_number_id": "123456789",
         }
     )
+
 
     payload = build_payload("wamid.missing-channel")
 
