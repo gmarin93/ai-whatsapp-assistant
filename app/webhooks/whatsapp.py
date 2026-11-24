@@ -9,7 +9,7 @@ from uuid import uuid4
 from app.services.tenant_registry import TenantRegistry
 from arq.jobs import Job, JobStatus
 from fastapi import APIRouter, HTTPException, Request, Response
-
+from app.services.n8n_deduplication import get_scoped_message_id
 from app.config import get_settings
 
 logger = logging.getLogger(__name__)
@@ -386,15 +386,21 @@ async def receive_webhook(
                     detail="Message ID required",
                 )
 
+            phone_number_id = msg.get("phone_number_id")
+
+            scoped_message_id = get_scoped_message_id(
+                msg_id,
+                phone_number_id or None,
+            )
             # Reserve the message before adding it to the queue.
-            token = await _claim_message(msg_id)
+            token = await _claim_message(scoped_message_id)
 
            
             if token is None:
                 # A Redis claim does not guarantee the job exists.
                 job_status = await _get_arq_job_status(
-                    msg_id,
-                    settings.arq_queue_name,
+                    scoped_message_id,
+                    settings.arq_queue_name
                 )
 
                 if job_status in (
@@ -430,7 +436,7 @@ async def receive_webhook(
                         "process_audio",
                         wa_id,
                         audio_id,
-                        _job_id=f"whatsapp:{msg_id}",
+                        _job_id=f"whatsapp:{scoped_message_id}",
                         _queue_name=settings.arq_queue_name,
                     )
                
@@ -441,7 +447,7 @@ async def receive_webhook(
                         msg["text"],
                         msg_id,
                         msg.get("phone_number_id"),
-                        _job_id=f"whatsapp:{msg_id}",
+                        _job_id=f"whatsapp:{scoped_message_id}",
                         _queue_name=settings.arq_queue_name,
                     )
 
@@ -463,7 +469,7 @@ async def receive_webhook(
 
                 # Check whether ARQ accepted the job before the error.
                 job_status = await _get_arq_job_status(
-                    msg_id,
+                    scoped_message_id,
                     settings.arq_queue_name,
                 )
 

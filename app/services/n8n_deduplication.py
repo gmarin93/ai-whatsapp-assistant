@@ -7,6 +7,31 @@ from redis.asyncio import Redis
 logger = logging.getLogger(__name__)
 
 
+
+def get_scoped_message_id(
+    message_id: str,
+    phone_number_id: str | None = None,
+) -> str:
+    """Create a channel-scoped message identifier."""
+    if not message_id or not message_id.strip():
+        raise ValueError("Message ID is required")
+
+    normalized_message_id = message_id.strip()
+
+    if phone_number_id is None:
+        return normalized_message_id
+
+    normalized_phone_number_id = phone_number_id.strip()
+
+    if not normalized_phone_number_id:
+        raise ValueError("WhatsApp phone number ID cannot be empty")
+
+    return (
+        f"{normalized_phone_number_id}:"
+        f"{normalized_message_id}"
+    )
+
+
 class N8NDeduplication:
     """Manage n8n message processing and delivery states using Redis."""
 

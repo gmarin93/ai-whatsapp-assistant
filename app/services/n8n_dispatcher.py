@@ -7,7 +7,7 @@ from app.services.n8n_client import N8NClient
 from app.services.n8n_deduplication import N8NDeduplication
 from app.services.n8n_router import should_route_to_n8n
 from app.services.tenant_resolver import TenantResolver
-
+from app.services.n8n_deduplication import get_scoped_message_id
 logger = logging.getLogger(__name__)
 
 
@@ -67,6 +67,11 @@ class N8NDispatcher:
                 "n8n message rejected: missing message ID"
             )
             return True
+
+        deduplication_id = get_scoped_message_id(
+            message_id,
+            phone_number_id,
+        )
 
         if self.deduplication is None:
             logger.error(
@@ -149,7 +154,7 @@ class N8NDispatcher:
             return True
 
         try:
-            
+
             meta_response = await self.send_reply(
                 wa_id,
                 reply,

@@ -17,7 +17,7 @@ from app.bootstrap import load_environment
 from app.services.redis_user_lock import RedisUserLock
 
 load_environment()
-
+from app.services.n8n_deduplication import get_scoped_message_id
 from arq import ArqRedis, cron
 from arq.connections import RedisSettings
 from arq import Retry
@@ -172,7 +172,10 @@ async def process_message(
 
                 try:
                     status = await deduplication.get_status(
-                        message_id,
+                        get_scoped_message_id(
+                            message_id,
+                            phone_number_id,
+                        )
                     )
 
                 except Exception:

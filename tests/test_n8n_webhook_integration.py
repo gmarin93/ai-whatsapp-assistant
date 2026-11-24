@@ -183,8 +183,8 @@ async def test_webhook_passes_phone_number_id_to_arq(arq_pool):
         "Hello from business channel",
         message_id,
         phone_number_id,
-        _job_id=f"whatsapp:{message_id}",
-        _queue_name="whatsapp:jobs",
+        _job_id=f"whatsapp:{phone_number_id}:{message_id}",
+        _queue_name="whatsapp:jobs"
     )
 
 
@@ -835,3 +835,79 @@ async def test_postgres_webhook_database_query_failure(arq_pool):
 
     arq_pool.enqueue_job.assert_not_awaited()
     arq_pool.set.assert_not_awaited()
+
+
+
+@pytest.mark.asyncio
+async def test_webhook_isolates_duplicate_messages_by_channel(arq_pool):
+    """Isolate message claims and ARQ jobs by WhatsApp channel."""
+    message_id = "wamid.shared-001"
+    wa_id = "50688888888"
+
+    claimed_keys = set()
+
+    async def fake_redis_set(key, value, **kwargs):
+        if key in claimed_keys:
+            return False
+
+        claimed_keys.add(key)
+        return True
+
+    arq_pool.set.side_effect = fake_redis_set
+    arq_pool.enqueue_job.return_value = object()
+
+    async def send_from_channel(phone_number_id):
+        payload = build_payload(
+            message_id,
+            text="Hello",
+            wa_id=wa_id,
+        )
+
+        payload["entry"][0]["changes"][0]["value"]["metadata"] = {
+            "phone_number_id": phone_number_id,
+        }
+
+        return await post_webhook(payload)
+
+    with (
+        patch.object(
+            whatsapp,
+            "_validate_signature",
+            return_value=True,
+        ),
+        patch.object(
+            whatsapp,
+            "_get_arq_job_status",
+            new_callable=AsyncMock,
+            return_value=JobStatus.queued,
+        ) as mock_status,
+    ):
+        first_response = await send_from_channel("111111111")
+        second_response = await send_from_channel("222222222")
+        duplicate_response = await send_from_channel("111111111")
+
+    assert first_response.status_code == 200
+    assert second_response.status_code == 200
+    assert duplicate_response.status_code == 200
+
+    assert claimed_keys == {
+        "whatsapp:seen:111111111:wamid.shared-001",
+        "whatsapp:seen:222222222:wamid.shared-001",
+    }
+
+    assert arq_pool.enqueue_job.await_count == 2
+
+    job_ids = {
+        call.kwargs["_job_id"]
+        for call in arq_pool.enqueue_job.await_args_list
+    }
+
+    assert job_ids == {
+        "whatsapp:111111111:wamid.shared-001",
+        "whatsapp:222222222:wamid.shared-001",
+    }
+
+    mock_status.assert_awaited_once_with(
+        "111111111:wamid.shared-001",
+        "whatsapp:jobs",
+    )
