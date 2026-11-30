@@ -7,7 +7,7 @@ from app.services.n8n_client import N8NClient
 from app.services.n8n_deduplication import N8NDeduplication
 from app.services.n8n_router import should_route_to_n8n
 from app.services.tenant_resolver import TenantResolver
-from app.services.n8n_deduplication import get_scoped_message_id
+from app.services.n8n_message_scope import resolve_n8n_message_id
 logger = logging.getLogger(__name__)
 
 
@@ -59,18 +59,16 @@ class N8NDispatcher:
         if not should_route_to_n8n(wa_id, self.settings):
             return False
 
-        if not should_route_to_n8n(wa_id, self.settings):
-            return False
-
         if not message_id or not message_id.strip():
             logger.error(
                 "n8n message rejected: missing message ID"
             )
             return True
 
-        deduplication_id = get_scoped_message_id(
-            message_id,
-            phone_number_id,
+        deduplication_id = resolve_n8n_message_id(
+            message_id=message_id,
+            phone_number_id=phone_number_id,
+            scoped_enabled=self.settings.n8n_scoped_deduplication_enabled
         )
 
         if self.deduplication is None:
@@ -80,7 +78,7 @@ class N8NDispatcher:
             return True
 
         try:
-            token = await self.deduplication.acquire(message_id)
+            token = await self.deduplication.acquire(deduplication_id)
 
         except Exception:
             logger.exception(
@@ -112,8 +110,8 @@ class N8NDispatcher:
 
             try:
                 released = await self.deduplication.release_processing(
-                    message_id,
-                    token,
+                    deduplication_id,
+                    token
                 )
 
                 if not released:
@@ -135,10 +133,9 @@ class N8NDispatcher:
 
         try:
             started = await self.deduplication.begin_send(
-                message_id,
-                token,
+                deduplication_id,
+                token
             )
-
         except Exception:
             logger.exception(
                 "Failed to persist send attempt: %s",
@@ -206,7 +203,7 @@ class N8NDispatcher:
 
             try:
                 marked = await self.deduplication.mark_unknown(
-                    message_id,
+                    deduplication_id,
                     token,
                 )
 
@@ -224,10 +221,10 @@ class N8NDispatcher:
 
             return True
 
-        try:
+        try:    
             completed = await self.deduplication.complete(
-                message_id,
-                token,
+                deduplication_id,
+                token
             )
 
             if not completed:

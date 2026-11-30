@@ -26,6 +26,8 @@ class Settings(BaseSettings):
     whatsapp_app_secret: str = ""
     whatsapp_tenant_enforcement_enabled: bool = False
     whatsapp_tenant_source: str = "env"
+    #Enable channel-scoped n8n deduplication after migration validation.
+    n8n_scoped_deduplication_enabled: bool = False
     openai_api_key: str = ""
     openai_model: str = "gpt-4o-mini"
     # Speech-to-text model for transcribing WhatsApp voice notes.
